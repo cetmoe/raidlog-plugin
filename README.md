@@ -18,3 +18,36 @@ Logs the raids you finish (Chambers of Xeric, Theatre of Blood, Tombs of Amascut
 | TFA | Total completion time | Party orbs and names | (none) | From [The Fractured Archive](https://runelite.net/plugin-hub/show/the-fractured-archive) plugin's points tracker, if installed and allowed to share points with other plugins |
 
 Each party member running the plugin uploads the same raid; the server merges them into one raid with everyone in it.
+
+## Saved raids
+
+Every raid you finish is saved on your computer, whether or not uploading is on, in `.runelite/plugin-data/raidlog/` in your home folder:
+
+- `raids.jsonl`: every raid, one JSON object per line, newest last.
+- `outbox/`: raids waiting to be uploaded. If the server can't be reached when a raid ends (no internet, server down, wrong token), the raid stays here and is sent again every 5 minutes and whenever the plugin starts or its server settings change. A raid leaves the outbox once the server takes it, or if the server rejects it as invalid (it stays in `raids.jsonl`).
+
+## Raid format
+
+Each line of `raids.jsonl`, and each upload, is a raid in the same JSON format, described by [docs/raid.schema.json](docs/raid.schema.json), so other sites and tools can read it too:
+
+```json
+{
+  "format": "raidlog-raid",
+  "version": 1,
+  "id": "0b6c2a4e-6f0e-4d8a-9a51-3d4c3f6a9b21",
+  "player": "Some Player",
+  "raid": "toa",
+  "raid_level": 300,
+  "completed_at": "2026-11-29T18:30:00Z",
+  "duration_seconds": 1800,
+  "team_size": 2,
+  "party": ["Some Player", "Friend"],
+  "deaths": 0,
+  "points": 21000,
+  "team_points": 40000
+}
+```
+
+A field that isn't known is left out. Uploads leave out `party` when **Send party names** is off; the saved file always has it. `id` stays the same across upload retries, so a server should use it to avoid logging a raid twice.
+
+Uploads are sent as `POST <server URL>/api/plugin/raids` with the header `Authorization: Bearer <API token>`. Any server that accepts this request can receive raids from the plugin.

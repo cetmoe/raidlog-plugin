@@ -1,0 +1,74 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://github.com/cetmoe/raidlog-plugin/blob/master/docs/raid.schema.json",
+	"title": "Raidlog raid",
+	"description": "One finished Old School RuneScape raid, as the Raidlog RuneLite plugin writes it to raids.jsonl and POSTs it to a server. A missing optional field means the value is unknown. Consumers should ignore fields they don't know: later versions of the same major version only add fields.",
+	"type": "object",
+	"required": ["format", "version", "id", "raid", "completed_at", "deaths"],
+	"properties": {
+		"format": {
+			"const": "raidlog-raid"
+		},
+		"version": {
+			"description": "Format version. A change that breaks readers increments it.",
+			"const": 1
+		},
+		"id": {
+			"description": "Random UUID made when the raid finished. The same raid always has the same id, so a server can de-duplicate retried uploads. Each party member's plugin makes its own id for a shared raid.",
+			"type": "string",
+			"format": "uuid"
+		},
+		"player": {
+			"description": "Display name of the player who logged the raid.",
+			"type": "string"
+		},
+		"raid": {
+			"description": "cox: Chambers of Xeric; tob: Theatre of Blood; toa: Tombs of Amascut; tfa: The Fractured Archive.",
+			"enum": ["cox", "tob", "toa", "tfa"]
+		},
+		"mode": {
+			"description": "cox: normal or challenge. tob: entry, normal or hard. Absent for toa and tfa.",
+			"enum": ["normal", "challenge", "entry", "hard"]
+		},
+		"raid_level": {
+			"description": "Tombs of Amascut raid level (0 is a real level). Absent for the other raids.",
+			"type": "integer",
+			"minimum": 0
+		},
+		"completed_at": {
+			"description": "When the raid finished, as an ISO-8601 UTC instant.",
+			"type": "string",
+			"format": "date-time"
+		},
+		"duration_seconds": {
+			"description": "The game's own completion time for the whole raid.",
+			"type": "integer",
+			"minimum": 0
+		},
+		"team_size": {
+			"description": "The most players in the raid at once.",
+			"type": "integer",
+			"minimum": 1
+		},
+		"party": {
+			"description": "Display names of the players in the raid, the logging player included. May be absent: the player can choose not to share it, and CoX doesn't give names.",
+			"type": "array",
+			"items": { "type": "string" }
+		},
+		"deaths": {
+			"description": "How many times the logging player died.",
+			"type": "integer",
+			"minimum": 0
+		},
+		"points": {
+			"description": "The logging player's points. cox from the game; toa and tfa from another plugin, so often absent. Never present for tob.",
+			"type": "integer",
+			"minimum": 0
+		},
+		"team_points": {
+			"description": "The whole team's points, with the same sources as points.",
+			"type": "integer",
+			"minimum": 0
+		}
+	}
+}

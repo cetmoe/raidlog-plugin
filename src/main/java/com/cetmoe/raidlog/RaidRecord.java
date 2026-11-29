@@ -6,14 +6,41 @@ import lombok.Builder;
 import lombok.Value;
 
 /**
- * A finished raid as the Raidlog server's POST /api/plugin/raids takes it.
- * Null fields are left out of the JSON: the server treats them as unknown.
+ * A finished raid in the Raidlog raid format (docs/raid.schema.json): the
+ * line written to raids.jsonl and the body POSTed to a server. Null fields
+ * are left out of the JSON and mean unknown.
  */
 @Value
-@Builder
+@Builder(toBuilder = true)
 public class RaidRecord
 {
+	public static final String FORMAT = "raidlog-raid";
+	public static final int VERSION = 1;
+
+	@Builder.Default
+	String format = FORMAT;
+	@Builder.Default
+	int version = VERSION;
+	/**
+	 * A random UUID made when the raid finished. It stays the same for every
+	 * upload attempt, so a server can recognise a raid it already has.
+	 */
+	String id;
+	/**
+	 * The name of the player who logged the raid.
+	 */
+	String player;
+
 	String raid;
+	/**
+	 * cox: normal or challenge; tob: entry, normal or hard. Null for the others.
+	 */
+	String mode;
+	/**
+	 * toa only.
+	 */
+	@SerializedName("raid_level")
+	Integer raidLevel;
 	/**
 	 * When the raid finished, as an ISO-8601 instant.
 	 */
@@ -23,22 +50,19 @@ public class RaidRecord
 	Long durationSeconds;
 	@SerializedName("team_size")
 	Integer teamSize;
+	List<String> party;
+
 	/**
-	 * cox: normal or challenge; tob: entry, normal or hard. Null for the others.
+	 * The player's deaths.
 	 */
-	String mode;
+	int deaths;
+	/**
+	 * The player's points: cox from the game, toa and tfa from another plugin.
+	 */
+	Integer points;
 	/**
 	 * The whole team's points: cox from the game, toa and tfa from another plugin.
 	 */
 	@SerializedName("team_points")
 	Integer teamPoints;
-	@SerializedName("raid_level")
-	Integer raidLevel;
-	List<String> party;
-
-	int deaths;
-	/**
-	 * Your points: cox from the game, toa and tfa from another plugin.
-	 */
-	Integer points;
 }

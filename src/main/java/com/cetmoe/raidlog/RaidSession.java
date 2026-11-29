@@ -25,6 +25,7 @@ class RaidSession
 	 */
 	private int teamSize;
 	private final Set<String> party = new LinkedHashSet<>();
+	private String player;
 	private Integer raidLevel;
 	private String mode;
 	private int deaths;
@@ -48,6 +49,14 @@ class RaidSession
 			party.add(n);
 		}
 		teamSize = Math.max(teamSize, party.size());
+	}
+
+	void setPlayer(String name)
+	{
+		if (name != null && !name.isEmpty())
+		{
+			player = name;
+		}
 	}
 
 	void setRaidLevel(int level)
@@ -98,7 +107,10 @@ class RaidSession
 		uploaded = true;
 	}
 
-	RaidRecord toRecord(boolean includeParty)
+	/**
+	 * The finished raid, party names included.
+	 */
+	RaidRecord toRecord(String id)
 	{
 		String mode = this.mode;
 		if (mode == null && (raid == RaidKind.COX || raid == RaidKind.TOB))
@@ -107,6 +119,8 @@ class RaidSession
 			mode = "normal";
 		}
 		return RaidRecord.builder()
+			.id(id)
+			.player(player)
 			.raid(raid.getApiName())
 			.completedAt(DateTimeFormatter.ISO_INSTANT.format(completedAt))
 			.durationSeconds(durationSeconds)
@@ -115,7 +129,7 @@ class RaidSession
 			.teamPoints(teamPoints)
 			// Level 0 (no invocations) is a real level; the varbit reads 0 then too.
 			.raidLevel(raid == RaidKind.TOA ? (raidLevel == null ? Integer.valueOf(0) : raidLevel) : null)
-			.party(includeParty && !party.isEmpty() ? new ArrayList<>(party) : null)
+			.party(party.isEmpty() ? null : new ArrayList<>(party))
 			.deaths(deaths)
 			.points(points)
 			.build();

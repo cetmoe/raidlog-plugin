@@ -4,8 +4,10 @@ import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -19,6 +21,7 @@ import net.runelite.client.chat.ChatColorType;
 import net.runelite.client.chat.ChatMessageBuilder;
 import net.runelite.client.chat.ChatMessageManager;
 import net.runelite.client.chat.QueuedMessage;
+import net.runelite.client.util.Filepath;
 import okhttp3.Call;
 import okhttp3.Callback;
 import okhttp3.HttpUrl;
@@ -30,51 +33,133 @@ import okhttp3.Response;
 import okhttp3.ResponseBody;
 
 /**
- * Sends finished raids to the Raidlog server. Requests run on OkHttp's
- * threads; a failed upload that may succeed later (network error, server
- * error) is retried a few times. Retrying is safe: the server recognises a
- * raid it already has and doesn't log it twice.
+ * Saves finished raids to file and sends them to the Raidlog server.
+ * <p>
+ * Each raid is appended to raids.jsonl and, when uploading is on, put in the
+ * outbox before it is sent. It leaves the outbox once the server takes it (or
+ * rejects it for good), so a raid finished without a connection, or while the
+ * server is down, is sent by a later retry: every few minutes, and when the
+ * plugin starts or its server settings change. Sending a raid again is safe:
+ * the server recognises a raid it already has by its id.
+ * <p>
+ * Disk IO runs on the executor and requests on OkHttp's threads.
  */
 @Slf4j
 @Singleton
 class RaidUploader
 {
 	private static final MediaType JSON = MediaType.parse("application/json; charset=utf-8");
-	private static final long[] RETRY_DELAYS_SECONDS = {15, 60, 300};
+	private static final long RETRY_PERIOD_SECONDS = 5 * 60;
 
 	private final OkHttpClient http;
 	private final Gson gson;
 	private final RaidlogConfig config;
+	private final RaidStore store;
 	private final ChatMessageManager chatMessageManager;
 	private final ClientThread clientThread;
 	private final ScheduledExecutorService executor;
 
-	private final List<ScheduledFuture<?>> retries = new ArrayList<>();
+	/**
+	 * Ids of the raids being sent right now, so a retry doesn't send one twice
+	 * at once.
+	 */
+	private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
+	private ScheduledFuture<?> retryTask;
 
 	@Inject
-	RaidUploader(OkHttpClient http, Gson gson, RaidlogConfig config, ChatMessageManager chatMessageManager, ClientThread clientThread, ScheduledExecutorService executor)
+	RaidUploader(OkHttpClient http, Gson gson, RaidlogConfig config, RaidStore store, ChatMessageManager chatMessageManager, ClientThread clientThread, ScheduledExecutorService executor)
 	{
 		this.http = http;
 		this.gson = gson;
 		this.config = config;
+		this.store = store;
 		this.chatMessageManager = chatMessageManager;
 		this.clientThread = clientThread;
 		this.executor = executor;
 	}
 
 	/**
-	 * Cancels pending retries.
+	 * Starts retrying the outbox, now and every few minutes.
 	 */
-	void shutDown()
+	synchronized void startUp(Callable<Filepath> directory)
 	{
-		synchronized (retries)
+		store.setDirectory(directory);
+		retryTask = executor.scheduleWithFixedDelay(() ->
 		{
-			retries.forEach(f -> f.cancel(false));
-			retries.clear();
+			// An exception would cancel the schedule for good.
+			try
+			{
+				sendPending();
+			}
+			catch (RuntimeException e)
+			{
+				log.warn("raidlog retry failed", e);
+			}
+		}, 0, RETRY_PERIOD_SECONDS, TimeUnit.SECONDS);
+	}
+
+	synchronized void shutDown()
+	{
+		if (retryTask != null)
+		{
+			retryTask.cancel(false);
+			retryTask = null;
 		}
 	}
 
-	void upload(RaidRecord record)
+	/**
+	 * Saves a finished raid and, when uploading is on, uploads it.
+	 */
+	void submit(RaidRecord record)
+	{
+		executor.execute(() ->
+		{
+			try
+			{
+				store.append(record);
+			}
+			catch (IOException | RuntimeException e)
+			{
+				log.warn("raidlog could not save {} to {}", record.getRaid(), RaidStore.LOG_FILE, e);
+				chat("Raidlog: could not save " + nameOf(record.getRaid()) + " to file: " + e.getMessage());
+			}
+
+			if (!config.uploadEnabled())
+			{
+				return;
+			}
+			RaidRecord body = config.sendPartyNames() ? record : record.toBuilder().party(null).build();
+			RaidStore.Pending pending = new RaidStore.Pending(record.getId(), record.getRaid(), gson.toJson(body));
+			try
+			{
+				store.enqueue(pending.getId(), pending.getJson());
+			}
+			catch (IOException | RuntimeException e)
+			{
+				// Still worth sending; it just won't be retried after a restart.
+				log.warn("raidlog could not add {} to the outbox", record.getRaid(), e);
+			}
+
+			HttpUrl url = endpoint("api/plugin/raids");
+			String token = config.apiToken().trim();
+			if (url == null || token.isEmpty())
+			{
+				chat("Raidlog: " + nameOf(record.getRaid()) + " is saved; set the server URL and API token in the plugin settings to upload it.");
+				return;
+			}
+			send(pending, url, token, true);
+		});
+	}
+
+	/**
+	 * Sends the raids in the outbox, on the executor.
+	 */
+	void retryNow()
+	{
+		executor.execute(this::sendPending);
+	}
+
+	private void sendPending()
 	{
 		if (!config.uploadEnabled())
 		{
@@ -84,10 +169,22 @@ class RaidUploader
 		String token = config.apiToken().trim();
 		if (url == null || token.isEmpty())
 		{
-			chat("Raidlog: set the server URL and API token in the plugin settings to upload raids.");
 			return;
 		}
-		send(record, url, token, 0);
+		List<RaidStore.Pending> pending;
+		try
+		{
+			pending = store.pending();
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("raidlog could not read the outbox", e);
+			return;
+		}
+		for (RaidStore.Pending p : pending)
+		{
+			send(p, url, token, false);
+		}
 	}
 
 	/**
@@ -131,20 +228,33 @@ class RaidUploader
 		});
 	}
 
-	private void send(RaidRecord record, HttpUrl url, String token, int attempt)
+	/**
+	 * Sends one raid. A fresh raid (just finished, not a retry) reports a
+	 * failure in chat; a retry only reports success.
+	 */
+	private void send(RaidStore.Pending pending, HttpUrl url, String token, boolean fresh)
 	{
+		if (!inFlight.add(pending.getId()))
+		{
+			return;
+		}
+		String name = nameOf(pending.getRaid());
 		Request request = new Request.Builder()
 			.url(url)
 			.header("Authorization", "Bearer " + token)
-			.post(RequestBody.create(JSON, gson.toJson(record)))
+			.post(RequestBody.create(JSON, pending.getJson()))
 			.build();
 		http.newCall(request).enqueue(new Callback()
 		{
 			@Override
 			public void onFailure(Call call, IOException e)
 			{
-				log.debug("raidlog upload failed (attempt {})", attempt + 1, e);
-				retryOrGiveUp(record, url, token, attempt, "could not reach " + url.host());
+				inFlight.remove(pending.getId());
+				log.debug("raidlog upload of {} failed", pending.getId(), e);
+				if (fresh)
+				{
+					chat("Raidlog: could not reach " + url.host() + "; " + name + " is saved and will be uploaded later.");
+				}
 			}
 
 			@Override
@@ -152,40 +262,51 @@ class RaidUploader
 			{
 				try (ResponseBody body = response.body())
 				{
+					int code = response.code();
 					if (response.isSuccessful())
 					{
-						log.debug("raidlog upload of {} done: {}", record.getRaid(), response.code());
-						chat("Raidlog: " + nameOf(record) + " logged.");
+						log.debug("raidlog upload of {} done: {}", pending.getId(), code);
+						removeFromOutbox(pending);
+						chat("Raidlog: " + name + " logged.");
 						return;
 					}
 					String error = errorMessage(response, parse(body));
-					if (response.code() >= 500 || response.code() == 429)
+					if (code >= 500 || code == 429 || code == 401 || code == 403)
 					{
-						retryOrGiveUp(record, url, token, attempt, error);
+						// The server is down or busy, or the token is wrong: the
+						// raid may go through later, once that is fixed.
+						log.debug("raidlog upload of {} not taken yet: {}", pending.getId(), error);
+						if (fresh)
+						{
+							chat("Raidlog: " + name + " was not logged yet: " + error + ". It is saved and will be retried.");
+						}
 					}
 					else
 					{
-						// The request itself is wrong (bad token, rejected values):
-						// sending it again won't help.
-						log.warn("raidlog rejected {}: {}", record.getRaid(), error);
-						chat("Raidlog: " + nameOf(record) + " was not logged: " + error);
+						// The server refused the raid itself; sending it again
+						// won't help. It stays in raids.jsonl.
+						log.warn("raidlog rejected {}: {}", pending.getId(), error);
+						removeFromOutbox(pending);
+						chat("Raidlog: " + name + " was not logged: " + error);
 					}
+				}
+				finally
+				{
+					inFlight.remove(pending.getId());
 				}
 			}
 		});
 	}
 
-	private void retryOrGiveUp(RaidRecord record, HttpUrl url, String token, int attempt, String error)
+	private void removeFromOutbox(RaidStore.Pending pending)
 	{
-		if (attempt >= RETRY_DELAYS_SECONDS.length)
+		try
 		{
-			chat("Raidlog: " + nameOf(record) + " was not logged: " + error + ".");
-			return;
+			store.remove(pending.getId());
 		}
-		synchronized (retries)
+		catch (IOException | RuntimeException e)
 		{
-			retries.removeIf(ScheduledFuture::isDone);
-			retries.add(executor.schedule(() -> send(record, url, token, attempt + 1), RETRY_DELAYS_SECONDS[attempt], TimeUnit.SECONDS));
+			log.warn("raidlog could not remove {} from the outbox", pending.getId(), e);
 		}
 	}
 
@@ -231,16 +352,16 @@ class RaidUploader
 		return "HTTP " + response.code();
 	}
 
-	private static String nameOf(RaidRecord record)
+	private static String nameOf(String raid)
 	{
 		for (RaidKind kind : RaidKind.values())
 		{
-			if (kind.getApiName().equals(record.getRaid()))
+			if (kind.getApiName().equals(raid))
 			{
 				return kind.getDisplayName();
 			}
 		}
-		return record.getRaid();
+		return raid;
 	}
 
 	private void chat(String message)

@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import javax.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.ChatMessageType;
@@ -29,7 +30,8 @@ import net.runelite.client.util.Text;
 
 /**
  * Records each raid the player finishes (CoX, ToB, ToA and The Fractured
- * Archive) and uploads it to a Raidlog server.
+ * Archive), saves it to raids.jsonl in the plugin's data directory and
+ * uploads it to a Raidlog server.
  * <p>
  * A raid's lifecycle, as other raid plugins track it:
  * <ul>
@@ -47,7 +49,8 @@ import net.runelite.client.util.Text;
 @Slf4j
 @PluginDescriptor(
 	name = "Raidlog",
-	description = "Logs your raids (points, team size, duration) to your Raidlog site",
+	description = "Logs your raids (points, team size, duration) to file and to your Raidlog site",
+	internalName = "raidlog",
 	tags = {"raids", "cox", "tob", "toa", "tfa", "points", "log", "tracker"}
 )
 public class RaidlogPlugin extends Plugin
@@ -128,6 +131,7 @@ public class RaidlogPlugin extends Plugin
 	protected void startUp()
 	{
 		reset();
+		uploader.startUp(this::getPluginDirectory);
 		checkConnectionOnLogin = true;
 		if (client.getGameState() == GameState.LOGGED_IN)
 		{
@@ -301,6 +305,7 @@ public class RaidlogPlugin extends Plugin
 			case "uploadEnabled":
 			case "serverUrl":
 			case "apiToken":
+				uploader.retryNow();
 				if (client.getGameState() == GameState.LOGGED_IN)
 				{
 					checkConnection();
@@ -370,6 +375,10 @@ public class RaidlogPlugin extends Plugin
 	 */
 	private void observe(RaidSession s)
 	{
+		if (client.getLocalPlayer() != null)
+		{
+			s.setPlayer(client.getLocalPlayer().getName());
+		}
 		switch (s.getRaid())
 		{
 			case COX:
@@ -460,6 +469,6 @@ public class RaidlogPlugin extends Plugin
 	private void upload()
 	{
 		session.markUploaded();
-		uploader.upload(session.toRecord(config.sendPartyNames()));
+		uploader.submit(session.toRecord(UUID.randomUUID().toString()));
 	}
 }
